@@ -1,182 +1,184 @@
-# How do I submit patches to Android Common Kernels
+# CAGS Kernel - Poco X5 Pro 5G (redwood, SM7325)
 
-1. BEST: Make all of your changes to upstream Linux. If appropriate, backport to the stable releases.
-   These patches will be merged automatically in the corresponding common kernels. If the patch is already
-   in upstream Linux, post a backport of the patch that conforms to the patch requirements below.
+Linux 5.4.304 (openELA) based on the Atom-X [Scarlet](https://github.com/Atom-X-Devs/scarlet_xiaomi_sm7325)
+kernel for the Xiaomi Poco X5 Pro 5G (`redwood`), with Droidspaces and KernelSU enabled.
 
-2. LESS GOOD: Develop your patches out-of-tree (from an upstream Linux point-of-view). Unless these are
-   fixing an Android-specific bug, these are very unlikely to be accepted unless they have been
-   coordinated with kernel-team@android.com. If you want to proceed, post a patch that conforms to the
-   patch requirements below.
+- Author: S.M.Aravinth
+- Toolchain: clang/LLVM (built and tested with Ubuntu clang 18.1.3 + ld.lld)
+- Monolithic kernel: `CONFIG_MODULES` is off
 
-# Common Kernel patch requirements
+## What was changed
 
-- All patches must conform to the Linux kernel coding standards and pass `script/checkpatch.pl`
-- Patches shall not break gki_defconfig or allmodconfig builds for arm, arm64, x86, x86_64 architectures
-(see  https://source.android.com/setup/build/building-kernels)
-- If the patch is not merged from an upstream branch, the subject must be tagged with the type of patch:
-`UPSTREAM:`, `BACKPORT:`, `FROMGIT:`, `FROMLIST:`, or `ANDROID:`.
-- All patches must have a `Change-Id:` tag (see https://gerrit-review.googlesource.com/Documentation/user-changeid.html)
-- If an Android bug has been assigned, there must be a `Bug:` tag.
-- All patches must have a `Signed-off-by:` tag by the author and the submitter
+All changes are on top of the upstream Scarlet tree.
 
-Additional requirements are listed below based on patch type
+### 1. Droidspaces support (`arch/arm64/configs/vendor/xiaomi-qgki_defconfig`)
 
-## Requirements for backports from mainline Linux: `UPSTREAM:`, `BACKPORT:`
+Options come from the [Droidspaces kernel configuration docs](https://www.droidspaces.org/docs/kernel-configuration.html)
+(non-GKI list, plus the optional UFW/Fail2Ban set). Added or changed:
 
-- If the patch is a cherry-pick from Linux mainline with no changes at all
-    - tag the patch subject with `UPSTREAM:`.
-    - add upstream commit information with a `(cherry-picked from ...)` line
-    - Example:
-        - if the upstream commit message is
+| Area | Options |
+| --- | --- |
+| IPC / namespaces | `SYSVIPC`, `POSIX_MQUEUE`, `USER_NS` (`PID_NS`, `IPC_NS`, `UTS_NS` are now on by default) |
+| Cgroups | `CGROUP_DEVICE`, `CGROUP_PIDS`, `CFS_BANDWIDTH`, `CGROUP_NET_PRIO` |
+| Devices / fs | `DEVTMPFS`, `TMPFS_POSIX_ACL` (selects `TMPFS_XATTR`), `FW_LOADER_COMPRESS` |
+| Networking | `VETH`, `MACVLAN`, `BRIDGE_NETFILTER`, `NF_TABLES`, `IP6_NF_NAT`, `IP6_NF_TARGET_MASQUERADE`, `NETFILTER_XT_MATCH_ADDRTYPE` |
+| Firewall (optional set) | `IP_SET`, `IP_SET_HASH_IP`, `IP_SET_HASH_NET`, `NETFILTER_XT_SET`, `NETFILTER_XT_TARGET_LOG`, `NETFILTER_XT_MATCH_RECENT` |
+
+Notes:
+
+- `CONFIG_MEMCG` (and `MEMCG_SWAP`) is intentionally **off**. `ANDROID_SIMPLE_LMK` depends on `!MEMCG`, so enabling
+  MEMCG would silently remove Simple LMK. Droidspaces `--memory` limits are therefore unavailable; everything else works.
+- The GKI kABI patches from the Droidspaces docs are not needed: this kernel has no loadable modules and no `ANDROID_KABI_RESERVE`.
+- `ANDROID_PARANOID_NETWORK` and the legacy `NF_*_IPV4/IPV6` options do not exist in 5.4, so there was nothing to change.
+
+### 2. `CFS_BANDWIDTH` build fix (`kernel/sched/fair.c`)
+
+`CONFIG_CFS_BANDWIDTH` (needed for `--cpus`) did not compile because the code still used the old array accesses
+`tg->cfs_rq[]` and `tg->se[]`. `throttled_lb_pair()` and `throttle_cfs_rq()` now use the per-CPU accessors
+`tg_cfs_rq()` and `tg_se()` that the rest of this tree already uses.
+
+### 3. KernelSU (`arch/arm64/configs/vendor/xiaomi-qgki_defconfig`)
+
+The in-tree KernelSU (`drivers/kernelsu`) is disabled by default. Enabled with:
+
 ```
-        important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-```
-        - then Joe Smith would upload the patch for the common kernel as
-```
-        UPSTREAM: important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        (cherry-picked from c31e73121f4c1ec41143423ac6ce3ce6dafdcec1)
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
+CONFIG_KSU=y
+CONFIG_KSU_HACK_ARM64_BRANCH_LINK=y
 ```
 
-- If the patch requires any changes from the upstream version, tag the patch with `BACKPORT:`
-instead of `UPSTREAM:`.
-    - use the same tags as `UPSTREAM:`
-    - add comments about the changes under the `(cherry-picked from ...)` line
-    - Example:
-```
-        BACKPORT: important patch from upstream
+`CONFIG_SECCOMP` is selected by `KSU`. Use the official KernelSU Manager (`me.weishu.kernelsu`, v3.x) on the phone;
+this tree only accepts that package and signature.
 
-        This is the detailed description of the important patch
+## Build
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
+### Requirements (Ubuntu 24.04 tested)
 
-        Bug: 135791357
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        (cherry-picked from c31e73121f4c1ec41143423ac6ce3ce6dafdcec1)
-        [ Resolved minor conflict in drivers/foo/bar.c ]
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
+```bash
+sudo apt install clang lld llvm make bc bison flex libelf-dev libssl-dev \
+     python3 zip cpio xz-utils zstd git ccache openjdk-17-jre-headless
 ```
 
-## Requirements for other backports: `FROMGIT:`, `FROMLIST:`,
+About 1 GB of disk for the build output and 16 GB of RAM are recommended. `openjdk` is only needed to sign the flashable zip.
+No aarch64 GCC is required.
 
-- If the patch has been merged into an upstream maintainer tree, but has not yet
-been merged into Linux mainline
-    - tag the patch subject with `FROMGIT:`
-    - add info on where the patch came from as `(cherry picked from commit <sha1> <repo> <branch>)`. This
-must be a stable maintainer branch (not rebased, so don't use `linux-next` for example).
-    - if changes were required, use `BACKPORT: FROMGIT:`
-    - Example:
-        - if the commit message in the maintainer tree is
-```
-        important patch from upstream
+### Clone
 
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-```
-        - then Joe Smith would upload the patch for the common kernel as
-```
-        FROMGIT: important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        (cherry picked from commit 878a2fd9de10b03d11d2f622250285c7e63deace
-         https://git.kernel.org/pub/scm/linux/kernel/git/foo/bar.git test-branch)
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
+```bash
+git clone --depth=1 https://github.com/appu-sm/scarlet_xiaomi_sm7325.git
+cd scarlet_xiaomi_sm7325
 ```
 
+### Configure and compile
 
-- If the patch has been submitted to LKML, but not accepted into any maintainer tree
-    - tag the patch subject with `FROMLIST:`
-    - add a `Link:` tag with a link to the submittal on lore.kernel.org
-    - if changes were required, use `BACKPORT: FROMLIST:`
-    - Example:
-```
-        FROMLIST: important patch from upstream
+```bash
+export ARGS="O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+             CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
 
-        This is the detailed description of the important patch
+make $ARGS vendor/xiaomi-qgki_defconfig
+./scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm64/configs/vendor/redwood.config
+make $ARGS olddefconfig
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        Link: https://lore.kernel.org/lkml/20190619171517.GA17557@someone.com/
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
+make -j$(nproc) $ARGS 2>&1 | tee build.log
 ```
 
-## Requirements for Android-specific patches: `ANDROID:`
+- `vendor/xiaomi-qgki_defconfig` is the base config (includes the Droidspaces and KernelSU options).
+- `vendor/redwood.config` is the device fragment (`CONFIG_MACH_XIAOMI_REDWOOD=y`).
+- `xiaomi_stock_defconfig` is not used for building; it only provides the `/proc/config.gz` content.
+- A full build takes about 50 minutes on 14 cores; rebuilds after small changes take a few minutes.
 
-- If the patch is fixing a bug to Android-specific code
-    - tag the patch subject with `ANDROID:`
-    - add a `Fixes:` tag that cites the patch with the bug
-    - Example:
+Outputs:
+
 ```
-        ANDROID: fix android-specific bug in foobar.c
-
-        This is the detailed description of the important fix
-
-        Fixes: 1234abcd2468 ("foobar: add cool feature")
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
+out/arch/arm64/boot/Image
+out/arch/arm64/boot/dts/vendor/qcom/yupik.dtb      (flashed as "dtb")
+out/arch/arm64/boot/dts/vendor/qcom/dtbo.img
 ```
 
-- If the patch is a new feature
-    - tag the patch subject with `ANDROID:`
-    - add a `Bug:` tag with the Android bug (required for android-specific features)
+Verify the options landed in the final config:
 
-# Vibrator driver for HHG device
-## How to merge the driver into kernel source tree
+```bash
+grep -E "^CONFIG_(KSU|KSU_HACK_ARM64_BRANCH_LINK|SYSVIPC|PID_NS|IPC_NS|USER_NS|CGROUP_PIDS|CFS_BANDWIDTH|DEVTMPFS|MACH_XIAOMI_REDWOOD)=" out/.config
+strings out/arch/arm64/boot/Image | grep -x /data/adb/ksud
+```
 
- 1. Copy \${this_project}/drivers/hid/hid-aksys.c into \${your_kernel_root}/drivers/hid/
+### Changing options
 
- 2. Compare and merge \${this_project}/drivers/hid/hid-ids.h into \${your_kernel_root}/drivers/hid/hid-ids.h :
- Add the following code before the last line of this file
+```bash
+make $ARGS vendor/xiaomi-qgki_defconfig
+./scripts/config --file out/.config -e SOME_OPTION      # or: make $ARGS menuconfig
+make $ARGS olddefconfig
+make $ARGS savedefconfig
+cp out/defconfig arch/arm64/configs/vendor/xiaomi-qgki_defconfig
+```
 
-    ```c
-		#define USB_VENDER_ID_QUALCOMM  0x0a12
-		#define USB_VENDER_ID_TEMP_HHG_AKSY 0x1234
-		#define USB_PRODUCT_ID_AKSYS_HHG  0x1000
-    ```
+Run `savedefconfig` on a config **without** `redwood.config` merged, otherwise the redwood options are copied into the base defconfig.
 
- 3. Merge \${this_project}/drivers/hid/Kconfig into \${your_kernel_root}/drivers/hid/Kconfig :
-Add the following code before the last line of this file
+## Flashable zip (AnyKernel3)
 
-		config HID_AKSYS_QRD
-    		tristate "AKSys gamepad USB adapter support"
-    		depends on HID
-    		---help---
-    		Support for AKSys gamepad USB adapter
+Uses the [Atom-X AnyKernel3](https://github.com/Atom-X-Devs/AnyKernel3) template, which supports redwood.
 
-    	config AKSYS_QRD_FF
-    		bool "AKSys gamepad USB adapter force feedback support"
-    		depends on HID_AKSYS_QRD
-    		select INPUT_FF_MEMLESS
-    		---help---
-    		Say Y here if you have a AKSys gamepad USB adapter and want to
-    		enable force feedback support for it.
-    		
- 4. Merge \${this_project}/drivers/hid/Makefile into \${your_kernel_root}/drivers/hid/Makefile :
- Add the following code at the end of this file
+```bash
+git clone --depth=1 https://github.com/Atom-X-Devs/AnyKernel3.git anykernel3
+cd anykernel3
 
-		obj-$(CONFIG_HID_AKSYS_QRD)	+= hid-aksys.o
-		
- 5. Modify your kernel's default build configuration file. Add the following two lines:
+B=/path/to/scarlet_xiaomi_sm7325/out/arch/arm64/boot
+cp $B/Image Image
+cp $B/dts/vendor/qcom/yupik.dtb dtb
+cp $B/dts/vendor/qcom/dtbo.img dtbo.img
+```
 
-        CONFIG_HID_AKSYS_QRD=m
-        CONFIG_AKSYS_QRD_FF=y
+One-time edits in the AnyKernel3 tree:
+
+- `anykernel.sh`: `kernel.string=CAGS Kernel`, `device.name1=redwood`, `device.name2=redwoodin` (remove `lisa`),
+  and an empty `supported.versions=` so there is no Android version check (the phone runs Android 17).
+- `banner`: CAGS Kernel art and `by S.M.Aravinth`.
+- `META-INF/com/google/android/update-binary`: credit line changed to `CAGS Kernel by S.M.Aravinth`.
+
+Build and sign the zip (requires `java`):
+
+```bash
+rm -f *.zip
+make zip NAME=CAGS-Kernel CODENAME=redwood VERSION=-droidspaces-ksu
+# -> CAGS-Kernel-redwood-droidspaces-ksu-<HHMM>-signed.zip
+```
+
+The zip flashes `boot` (Image) and `vendor_boot` (dtb).
+
+## Build and release with GitHub Actions
+
+`.github/workflows/build-kernel.yml` builds the kernel and the signed flashable zip on demand (manual trigger only).
+
+1. Push the repo, then open **Actions → Build CAGS Kernel → Run workflow**.
+2. Leave **release_tag** empty to get the zip as a workflow artifact (`CAGS-Kernel-redwood`), or enter a tag such as `v8.0`
+   to also create (or update) a GitHub release with the zip attached.
+
+Notes:
+
+- A cold build takes about 3 hours on a 4-core runner. The ccache is saved after each run, so later runs are much faster.
+- The workflow fails if KernelSU, the Droidspaces options or `MACH_XIAOMI_REDWOOD` are missing from the final config.
+- The AnyKernel3 template is pinned to a commit (`AK3_REF` in the workflow). The CAGS banner lives in `.github/anykernel3/banner`;
+  the name, author and device-check edits are applied by the packaging step.
+- Creating a release needs `contents: write`, which the workflow requests. An organization policy that restricts
+  workflow permissions can block it.
+
+## Flash and verify
+
+1. Back up `boot` and `vendor_boot`.
+2. Flash the signed zip from a custom recovery or a kernel flasher app, then reboot.
+3. Install the official KernelSU Manager and check that it reports KernelSU as working.
+4. In the Droidspaces app run Settings, Requirements, Check Requirements.
+5. If the device bootloops, restore the backups: `fastboot flash boot boot.img` and `fastboot flash vendor_boot vendor_boot.img`.
+
+## Troubleshooting
+
+- `Unsupported Android version` while flashing: `supported.versions` in `anykernel.sh` does not include your Android version; leave it empty.
+- `No KernelSU support detected in kernel`: the Image was built without `CONFIG_KSU=y`.
+- Root not working: `adb shell dmesg | grep -i kernelsu`.
+- A different clang: put its `bin` directory first in `PATH` before running `make`.
+
+## Credits
+
+- [Atom-X-Devs/scarlet_xiaomi_sm7325](https://github.com/Atom-X-Devs/scarlet_xiaomi_sm7325): base kernel
+- [Droidspaces](https://www.droidspaces.org): kernel configuration reference
+- [KernelSU](https://github.com/tiann/KernelSU) and the in-tree XXKSU fork
+- [AnyKernel3](https://github.com/osm0sis/AnyKernel3) by osm0sis, via the Atom-X template

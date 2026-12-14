@@ -1,0 +1,116 @@
+CAGS Kernel - Poco X5 Pro 5G (redwood, SM7325) - build instructions
+Kernel: Linux 5.4.304-openela (Scarlet), clang/LLVM, monolithic (no loadable modules)
+
+==============================================================
+1. HOST REQUIREMENTS (Ubuntu 24.04 tested)
+==============================================================
+  sudo apt install clang lld llvm make bc bison flex libelf-dev libssl-dev \
+       python3 zip cpio xz-utils zstd git ccache openjdk-17-jre-headless
+
+  - clang 18 + ld.lld are enough; the Makefile handles LLVM=1.
+  - No aarch64 GCC is needed.
+  - Disk: ~1 GB for out/. RAM: 16 GB recommended.
+  - openjdk is only needed to sign the flashable zip.
+
+==============================================================
+2. CONFIGURE
+==============================================================
+Run from the kernel source root. Everything is built out-of-tree into out/
+(already in .gitignore).
+
+  export ARGS="O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+               CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
+
+  make $ARGS vendor/xiaomi-qgki_defconfig
+  ./scripts/kconfig/merge_config.sh -m -O out out/.config \
+        arch/arm64/configs/vendor/redwood.config
+  make $ARGS olddefconfig
+
+  - vendor/xiaomi-qgki_defconfig : base config (includes Droidspaces + KernelSU options)
+  - vendor/redwood.config        : redwood device fragment (selects MACH_XIAOMI_REDWOOD)
+  - (xiaomi_stock_defconfig is NOT used for building; it only feeds /proc/config.gz.)
+
+==============================================================
+3. BUILD
+==============================================================
+  make -j$(nproc) $ARGS 2>&1 | tee build.log
+
+  - First full build: ~50 min on 14 cores. Rebuilds after small changes: a few minutes.
+  - Outputs:
+      out/arch/arm64/boot/Image
+      out/arch/arm64/boot/dts/vendor/qcom/yupik.dtb          (flash as "dtb")
+      out/arch/arm64/boot/dts/vendor/qcom/dtbo.img
+  - Check a result: grep -E "error:|\*\*\*" build.log
+
+Quick sanity check of the final config:
+  grep -E "^CONFIG_(KSU|KSU_HACK_ARM64_BRANCH_LINK|SYSVIPC|PID_NS|IPC_NS|USER_NS|CGROUP_PIDS|CFS_BANDWIDTH|DEVTMPFS|MACH_XIAOMI_REDWOOD)=" out/.config
+
+==============================================================
+4. CHANGING OPTIONS
+==============================================================
+Edit arch/arm64/configs/vendor/xiaomi-qgki_defconfig, or regenerate it cleanly:
+  make $ARGS vendor/xiaomi-qgki_defconfig
+  ./scripts/config --file out/.config -e SOME_OPTION      (or: make $ARGS menuconfig)
+  make $ARGS olddefconfig
+  make $ARGS savedefconfig
+  cp out/defconfig arch/arm64/configs/vendor/xiaomi-qgki_defconfig
+Do NOT run savedefconfig on a .config that already has redwood.config merged,
+or the redwood options will be copied into the base defconfig.
+
+Notes on what is and is not enabled:
+  - Droidspaces: all options from the Droidspaces kernel docs for non-GKI kernels,
+    plus the optional UFW/Fail2Ban set. CONFIG_MEMCG is OFF on purpose, because
+    ANDROID_SIMPLE_LMK depends on !MEMCG; Droidspaces --memory limits are therefore
+    unavailable. kernel/sched/fair.c was adjusted so CFS_BANDWIDTH compiles.
+  - GKI kABI patches are not needed (CONFIG_MODULES is off, no KABI_RESERVE).
+  - KernelSU: CONFIG_KSU=y with CONFIG_KSU_HACK_ARM64_BRANCH_LINK=y.
+    Install the official KernelSU Manager (me.weishu.kernelsu, v3.x) on the phone.
+
+==============================================================
+5. PACKAGE A FLASHABLE ZIP (AnyKernel3)
+==============================================================
+Template: https://github.com/Atom-X-Devs/AnyKernel3 (Atom-X AnyKernel3 with redwood support)
+
+  git clone --depth=1 https://github.com/Atom-X-Devs/AnyKernel3.git anykernel3
+  cd anykernel3
+
+  B=/path/to/kernel/out/arch/arm64/boot
+  cp $B/Image Image
+  cp $B/dts/vendor/qcom/yupik.dtb dtb
+  cp $B/dts/vendor/qcom/dtbo.img dtbo.img
+
+One-time edits in the AnyKernel3 tree:
+  anykernel.sh : kernel.string=CAGS Kernel
+                 device.name1=redwood, device.name2=redwoodin (remove lisa)
+                 supported.versions=     (empty: no Android version check; device runs Android 17)
+  banner       : CAGS Kernel ASCII art + "by S.M.Aravinth"
+  META-INF/com/google/android/update-binary : credit line -> "CAGS Kernel by S.M.Aravinth"
+
+Create and sign the zip (Makefile in the template, needs java):
+  rm -f *.zip
+  make zip NAME=CAGS-Kernel CODENAME=redwood VERSION=-droidspaces-ksu
+  -> CAGS-Kernel-redwood-droidspaces-ksu-<HHMM>-signed.zip
+
+The zip flashes boot (Image) and vendor_boot (dtb).
+
+==============================================================
+6. FLASH / VERIFY
+==============================================================
+  1. Back up boot and vendor_boot first.
+  2. Flash the signed zip from a custom recovery or a kernel flasher app.
+  3. Reboot. Open the KernelSU Manager: it should report KernelSU working.
+  4. Open the Droidspaces app: Settings > Requirements > Check Requirements.
+  If it bootloops, restore the boot/vendor_boot backups with fastboot:
+     fastboot flash boot boot.img
+     fastboot flash vendor_boot vendor_boot.img
+
+==============================================================
+7. TROUBLESHOOTING
+==============================================================
+  - "Unsupported Android version" while flashing: supported.versions in anykernel.sh
+    does not include your Android version; leave it empty.
+  - "No KernelSU support detected in kernel" while flashing: the Image was built without
+    CONFIG_KSU=y (check: strings Image | grep /data/adb/ksud).
+  - Root not working: adb shell dmesg | grep -i kernelsu
+  - Toolchain: built and tested with Ubuntu clang 18.1.3 + ld.lld. For a different
+    clang, put its bin directory first in PATH before running make.

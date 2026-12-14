@@ -1,0 +1,172 @@
+name: Build CAGS Kernel
+
+# Manual only. A cold build takes ~3 hours on a 4-core runner; the ccache restore makes later runs much shorter.
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Tag to create/update a GitHub release with and attach the zip to (e.g. v8.0). Empty = workflow artifact only."
+        required: false
+        default: ""
+        type: string
+
+env:
+  AK3_REPO: https://github.com/Atom-X-Devs/AnyKernel3.git
+  AK3_REF: 4021342e57f6ecf8ade2c0db854c38ce68e6168f
+  CCACHE_DIR: /home/runner/.ccache
+  CCACHE_MAXSIZE: 3G
+  CCACHE_BASEDIR: ${{ github.workspace }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag }}
+
+    steps:
+      - name: Validate release tag
+        run: |
+          if [ -n "$RELEASE_TAG" ] && ! [[ "$RELEASE_TAG" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "Invalid release tag: $RELEASE_TAG"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang-18 lld-18 llvm-18 bc bison flex libelf-dev libssl-dev \
+            python3 zip cpio xz-utils zstd ccache
+          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
+
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/.ccache
+          key: ccache-${{ github.run_id }}
+          restore-keys: ccache-
+
+      - name: Configure kernel
+        run: |
+          clang --version | head -1
+          ARGS=(O=out ARCH=arm64 LLVM=1 LLVM_IAS=1
+                CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+                "CC=ccache clang")
+          make "${ARGS[@]}" vendor/xiaomi-qgki_defconfig
+          ./scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm64/configs/vendor/redwood.config
+          make "${ARGS[@]}" olddefconfig
+
+      - name: Build kernel
+        run: |
+          ARGS=(O=out ARCH=arm64 LLVM=1 LLVM_IAS=1
+                CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+                "CC=ccache clang")
+          make -j"$(nproc)" "${ARGS[@]}" 2>&1 | tee build.log
+
+      - name: Save ccache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: /home/runner/.ccache
+          key: ccache-${{ github.run_id }}
+
+      - name: Show compiler errors
+        if: failure()
+        run: grep -n -E "error:|\*\*\*" build.log | head -50 || true
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+
+      - name: Verify Droidspaces and KernelSU are in the build
+        run: |
+          for opt in KSU KSU_HACK_ARM64_BRANCH_LINK SYSVIPC POSIX_MQUEUE PID_NS IPC_NS UTS_NS USER_NS NET_NS \
+                     CGROUP_PIDS CFS_BANDWIDTH DEVTMPFS VETH BRIDGE MACVLAN MACH_XIAOMI_REDWOOD; do
+            grep -q "^CONFIG_${opt}=y" out/.config || { echo "CONFIG_${opt} is not enabled"; exit 1; }
+          done
+          strings out/arch/arm64/boot/Image > /tmp/image-strings.txt
+          grep -qx /data/adb/ksud /tmp/image-strings.txt || { echo "KernelSU not found in Image"; exit 1; }
+          cat out/include/config/kernel.release
+
+      - name: Package flashable zip (AnyKernel3)
+        run: |
+          B="$PWD/out/arch/arm64/boot"
+          LABEL="${RELEASE_TAG:-run${GITHUB_RUN_NUMBER}}"
+
+          git init -q ak3
+          cd ak3
+          git remote add origin "$AK3_REPO"
+          git fetch -q --depth=1 origin "$AK3_REF"
+          git checkout -q FETCH_HEAD
+
+          cp "$B/Image" Image
+          cp "$B/dts/vendor/qcom/yupik.dtb" dtb
+          cp "$B/dts/vendor/qcom/dtbo.img" dtbo.img
+          cp ../.github/anykernel3/banner banner
+
+          sed -i \
+            -e 's|^## osm0sis @ xda-developers$|## S.M.Aravinth|' \
+            -e 's|^kernel.string=.*|kernel.string=CAGS Kernel|' \
+            -e '/^device.name[0-9]*=/d' \
+            -e '/^supported.versions=/i device.name1=redwood' \
+            -e '/^supported.versions=/i device.name2=redwoodin' \
+            -e 's|^supported.versions=.*|supported.versions=|' \
+            anykernel.sh
+          sed -i 's|AnyKernel3 by osm0sis @ xda-developers|CAGS Kernel by S.M.Aravinth|' \
+            META-INF/com/google/android/update-binary
+          grep -q '^kernel.string=CAGS Kernel$' anykernel.sh
+          grep -q '^device.name1=redwood$' anykernel.sh
+          grep -q 'CAGS Kernel by S.M.Aravinth' META-INF/com/google/android/update-binary
+
+          make zip NAME=CAGS-Kernel CODENAME=redwood VERSION=-droidspaces-ksu CUSTOM="$LABEL"
+          ls -lh ./*-signed.zip
+          echo "ZIP_PATH=$(ls "$PWD"/*-signed.zip)" >> "$GITHUB_ENV"
+
+      - name: Upload flashable zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: CAGS-Kernel-redwood
+          path: ${{ env.ZIP_PATH }}
+          if-no-files-found: error
+
+      - name: Publish release
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > release-notes.md <<EOF
+          CAGS Kernel for Poco X5 Pro 5G (redwood)
+
+          - Kernel: $(cat out/include/config/kernel.release)
+          - Commit: ${GITHUB_SHA}
+          - Droidspaces and KernelSU enabled (use the official KernelSU Manager, v3.x)
+
+          Flash: back up boot and vendor_boot, then flash the zip from a custom recovery or a kernel flasher app.
+          EOF
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$ZIP_PATH" --clobber
+          else
+            gh release create "$RELEASE_TAG" "$ZIP_PATH" \
+              --target "$GITHUB_SHA" \
+              --title "CAGS Kernel $RELEASE_TAG" \
+              --notes-file release-notes.md
+          fi
